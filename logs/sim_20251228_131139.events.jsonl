@@ -1,0 +1,4 @@
+{"ts": "2025-12-28T13:11:39", "run_id": "20251228_131139", "type": "SESSION", "data": {"week": 1, "client_id": 1, "category": "generalist", "acuity_before": 3.55, "acuity_after": 3.58, "delta": -0.03, "plateau": 1, "burnout": 1.7}}
+{"ts": "2025-12-28T13:11:39", "run_id": "20251228_131139", "type": "SESSION", "data": {"week": 1, "client_id": 2, "category": "boutique", "acuity_before": 5.56, "acuity_after": 5.5, "delta": 0.06, "plateau": 1, "burnout": 3.4}}
+{"ts": "2025-12-28T13:11:39", "run_id": "20251228_131139", "type": "SESSION", "data": {"week": 1, "client_id": 3, "category": "generalist", "acuity_before": 7.77, "acuity_after": 7.55, "delta": 0.22, "plateau": 0, "burnout": 4.6}}
+{"ts": "2025-12-28T13:11:39", "run_id": "20251228_131139", "type": "SESSION", "data": {"week": 1, "client_id": 4, "category": "boutique", "acuity_before": 7.51, "acuity_after": 7.46, "delta": 0.05, "plateau": 1, "burnout": 6.3}}

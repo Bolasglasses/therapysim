@@ -1,0 +1,4 @@
+{"ts": "2025-12-28T12:37:36", "run_id": "20251228_123736", "type": "SESSION", "data": {"week": 1, "client_id": 1, "category": "generalist", "acuity_before": 6.93, "acuity_after": 6.9, "delta": 0.03, "plateau": 1, "burnout": 1.7}}
+{"ts": "2025-12-28T12:37:36", "run_id": "20251228_123736", "type": "SESSION", "data": {"week": 1, "client_id": 2, "category": "crisis", "acuity_before": 4.3, "acuity_after": 4.06, "delta": 0.24, "plateau": 0, "burnout": 2.9}}
+{"ts": "2025-12-28T12:37:36", "run_id": "20251228_123736", "type": "SESSION", "data": {"week": 1, "client_id": 3, "category": "crisis", "acuity_before": 4.08, "acuity_after": 4.01, "delta": 0.07, "plateau": 1, "burnout": 4.6}}
+{"ts": "2025-12-28T12:37:36", "run_id": "20251228_123736", "type": "SESSION", "data": {"week": 1, "client_id": 4, "category": "relational", "acuity_before": 5.19, "acuity_after": 4.95, "delta": 0.24, "plateau": 0, "burnout": 5.8}}

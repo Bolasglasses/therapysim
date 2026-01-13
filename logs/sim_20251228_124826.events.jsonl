@@ -1,0 +1,5 @@
+{"ts": "2025-12-28T12:48:26", "run_id": "20251228_124826", "type": "SESSION", "data": {"week": 1, "client_id": 1, "category": "crisis", "acuity_before": 7.46, "acuity_after": 7.23, "delta": 0.23, "plateau": 0, "burnout": 1.2}}
+{"ts": "2025-12-28T12:48:26", "run_id": "20251228_124826", "type": "SESSION", "data": {"week": 1, "client_id": 2, "category": "crisis", "acuity_before": 4.41, "acuity_after": 4.42, "delta": -0.01, "plateau": 1, "burnout": 2.9}}
+{"ts": "2025-12-28T12:48:26", "run_id": "20251228_124826", "type": "SESSION", "data": {"week": 1, "client_id": 3, "category": "relational", "acuity_before": 4.63, "acuity_after": 4.38, "delta": 0.25, "plateau": 0, "burnout": 4.1}}
+{"ts": "2025-12-28T12:48:26", "run_id": "20251228_124826", "type": "SESSION", "data": {"week": 1, "client_id": 4, "category": "crisis", "acuity_before": 7.15, "acuity_after": 6.92, "delta": 0.23, "plateau": 0, "burnout": 5.3}}
+{"ts": "2025-12-28T12:48:26", "run_id": "20251228_124826", "type": "WEEK_END", "data": {"week": 1, "burnout": 0.3, "cash": 400, "xp": 9.93, "clients": 4}}
