@@ -9,20 +9,26 @@ import random
 class TherapistState:
     burnout: float = 0.0
     cash: int = 0
-    xp: float = 0.0
+    xp: float = 0.0      # effort / exposure / time
     training: int = 0
 
-    def add_burnout(self, amount: float):
+    def add_burnout(self, amount: float, therapist=None):
+        if therapist:
+            amount *= therapist.profile.burnout_multiplier()
         self.burnout = max(0.0, self.burnout + amount)
 
     def recover(self):
-        # Weekly recovery
         self.burnout = max(0.0, self.burnout - 5.0)
 
     def earn_cash(self, amount: int):
         self.cash += amount
 
     def gain_xp(self, amount: float):
+        """
+        Effort accumulation only.
+        No leveling.
+        No conversion.
+        """
         self.xp += amount
 
     def train(self, cost: int):

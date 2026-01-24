@@ -1,0 +1,1 @@
+{"ts": "2026-01-14T22:31:06", "run_id": "20260114_223104", "type": "SESSION", "data": {"week": 1, "client_id": 1, "category": "generalist", "acuity_before": 4.91, "acuity_after": 4.73, "raw_delta": 0.29, "applied_delta": 0.18, "effectiveness_ratio": 0.64, "attenuation_mode": "positive", "plateau": 0, "burnout": 1.2}}

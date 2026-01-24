@@ -25,9 +25,15 @@ def weighted_choice(weights: Dict[str, float]) -> str:
             return k
     return random.choice(list(weights.keys()))
 
+def tick(self):
+    self.age += 1
+    self.expires_in -= 1
+    # clarity decays faster when urgency is high
+    self.clarity = max(0.0, self.clarity - (0.10 + 0.25 * self.urgency))
+
 
 # ============================================================
-# Client Draft
+# Client Draft (raw market signal)
 # ============================================================
 
 @dataclass
@@ -38,6 +44,23 @@ class ClientDraft:
     descriptors: Dict[str, str]
 
 
+# ============================================================
+# Intake Lead (what the therapist actually sees)
+# ============================================================
+
+@dataclass
+class IntakeLead:
+    id: int
+    created_week: int
+    age: int
+
+    draft: ClientDraft
+
+    clarity: float        # how much signal is visible (0–1)
+    urgency: float        # how quickly it decays (0–1)
+    expires_in: int       # weeks remaining
+
+    decision: Optional[str] = None  # accept / defer / refer
 
 # ============================================================
 # Archetype Biases (population ecology)
@@ -99,10 +122,8 @@ def compute_archetype_weights(
         "opportunistic": 0.20,
     }
 
-
     rating = practice_state.get("rating", 4.5)
 
-    # Rating-based market response
     if rating < 4.0:
         weights["opportunistic"] += 0.15
         weights["relational"] -= 0.10
@@ -114,7 +135,6 @@ def compute_archetype_weights(
     if rating > 4.6:
         weights["boutique"] += 0.20
         weights["opportunistic"] -= 0.10
-
 
     if practice_state.get("avg_complexity", 0) > 6:
         weights["crisis"] += 0.15
@@ -165,15 +185,10 @@ def sample_variables(archetype: str) -> Dict[str, float]:
 
 
 # ============================================================
-# Resistance synthesis (CORE MECHANIC)
+# Resistance synthesis
 # ============================================================
 
 def synthesize_resistance(vars: Dict[str, float]) -> Dict[str, float]:
-    """
-    Converts client variables into resistance magnitudes.
-    These govern how badly posture mismatch degrades sessions.
-    """
-
     acuity = vars["acuity"] / 10.0
     complexity = vars["complexity"] / 10.0
     volatility = vars["volatility"]
@@ -181,22 +196,32 @@ def synthesize_resistance(vars: Dict[str, float]) -> Dict[str, float]:
     fit = vars["fit"]
 
     return {
-        # Resists lack / excess of structure
         "structure": clamp(volatility + complexity * 0.5, 0.0, 1.0),
-
-        # Resists pacing mismatch
         "pace": clamp(volatility * (1.0 - fit), 0.0, 1.0),
-
-        # Resists emotional distance mismatch
         "proximity": clamp((1.0 - attachment) + acuity * 0.3, 0.0, 1.0),
-
-        # Resists challenge mismatch
         "challenge": clamp(
             volatility * 0.6 + (1.0 - attachment) * 0.4, 0.0, 1.0
         ),
-
-        # Resists meaning / insight pressure
         "meaning": clamp(complexity * fit, 0.0, 1.0),
+    }
+
+
+# ============================================================
+# Descriptor synthesis (player-facing language)
+# ============================================================
+
+def derive_descriptors(vars: Dict[str, float]) -> Dict[str, str]:
+    return {
+        "fit": (
+            "High" if vars["fit"] > 0.7
+            else "Moderate" if vars["fit"] > 0.4
+            else "Low"
+        ),
+        "risk": (
+            "High" if vars["acuity"] > 7 and vars["volatility"] > 0.6
+            else "Moderate" if vars["acuity"] > 4
+            else "Low"
+        ),
     }
 
 
@@ -239,14 +264,55 @@ def enforce_diversity(
 
 
 # ============================================================
+# Draft → Lead transformation (NEW CORE LOGIC)
+# ============================================================
+
+def draft_to_lead(
+    draft: ClientDraft,
+    therapist,
+    practice_state: Dict,
+    *,
+    lead_id: int,
+    current_week: int,
+) -> IntakeLead:
+
+    profile = therapist.profile
+
+    clarity = 0.35
+    clarity += profile.assessment * 0.08
+    clarity += profile.admin * 0.03
+    clarity -= practice_state.get("burnout", 0) * 0.005
+    clarity = clamp(clarity, 0.1, 1.0)
+
+    urgency = 0.4
+    urgency += draft.variables["volatility"] * 0.3
+    urgency += max(0.0, 4.5 - practice_state.get("rating", 4.5)) * 0.15
+    urgency = clamp(urgency, 0.2, 1.0)
+
+    expires = int(3 + profile.admin * 0.5 - urgency * 2)
+    expires = max(1, expires)
+
+    return IntakeLead(
+        id=lead_id,
+        created_week=current_week,
+        age=0,
+        draft=draft,
+        clarity=clarity,
+        urgency=urgency,
+        expires_in=expires,
+    )
+
+
+# ============================================================
 # Public entry
 # ============================================================
 
-def generate_intake_pool(
+def generate_intake_leads(
     practice_state: Dict,
+    therapist,
     n_candidates: int = 3,
     logger: Optional[object] = None,
-) -> List[ClientDraft]:
+) -> List[IntakeLead]:
 
     weights = compute_archetype_weights(practice_state, logger)
     drafts: List[ClientDraft] = []
@@ -270,25 +336,20 @@ def generate_intake_pool(
                 {
                     "archetype": archetype,
                     "variables": vars,
-                    "resistance": draft.resistance,
                 },
             )
 
-    return enforce_diversity(drafts, logger)
+    drafts = enforce_diversity(drafts, logger)
 
+    leads = [
+        draft_to_lead(
+            d,
+            therapist,
+            practice_state,
+            lead_id=i,
+            current_week=practice_state.get("week", 0),
+        )
+        for i, d in enumerate(drafts)
+    ]
 
-
-
-def derive_descriptors(vars: Dict[str, float]) -> Dict[str, str]:
-    return {
-        "fit": (
-            "High" if vars["fit"] > 0.7
-            else "Moderate" if vars["fit"] > 0.4
-            else "Low"
-        ),
-        "risk": (
-            "High" if vars["acuity"] > 7 and vars["volatility"] > 0.6
-            else "Moderate" if vars["acuity"] > 4
-            else "Low"
-        ),
-    }
+    return leads
