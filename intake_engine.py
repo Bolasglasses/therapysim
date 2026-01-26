@@ -25,15 +25,9 @@ def weighted_choice(weights: Dict[str, float]) -> str:
             return k
     return random.choice(list(weights.keys()))
 
-def tick(self):
-    self.age += 1
-    self.expires_in -= 1
-    # clarity decays faster when urgency is high
-    self.clarity = max(0.0, self.clarity - (0.10 + 0.25 * self.urgency))
-
 
 # ============================================================
-# Client Draft (raw market signal)
+# Client Draft (raw market signal / ground truth)
 # ============================================================
 
 @dataclass
@@ -45,7 +39,7 @@ class ClientDraft:
 
 
 # ============================================================
-# Intake Lead (what the therapist actually sees)
+# Intake Lead (what the therapist can actually see)
 # ============================================================
 
 @dataclass
@@ -54,13 +48,20 @@ class IntakeLead:
     created_week: int
     age: int
 
+    # ground truth (never shown directly)
     draft: ClientDraft
 
-    clarity: float        # how much signal is visible (0–1)
-    urgency: float        # how quickly it decays (0–1)
-    expires_in: int       # weeks remaining
+    # epistemic controls
+    insight_level: int          # 1–5 (how much can be seen)
+    clarity: float              # 0–1 (precision of signal)
+    urgency: float              # 0–1 (decay rate)
+    expires_in: int             # weeks remaining
+
+    # player-facing filtered view
+    visible: Dict[str, object]
 
     decision: Optional[str] = None  # accept / defer / refer
+
 
 # ============================================================
 # Archetype Biases (population ecology)
@@ -104,6 +105,59 @@ ARCHETYPE_BIASES = {
     },
 }
 
+# ============================================================
+# Diversity enforcement
+# Prevents monoculture intake weeks
+# ============================================================
+
+def enforce_diversity(
+    drafts: List[ClientDraft],
+    logger: Optional[object] = None,
+) -> List[ClientDraft]:
+    """
+    Ensures intake pool is not all the same archetype.
+    Soft correction only.
+    """
+
+    if not drafts:
+        return drafts
+
+    archetypes = [d.archetype for d in drafts]
+    unique = set(archetypes)
+
+    # If diversity already exists, do nothing
+    if len(unique) > 1:
+        return drafts
+
+    # Otherwise, replace ONE draft
+    idx = random.randrange(len(drafts))
+    excluded = archetypes[0]
+
+    choices = [a for a in ARCHETYPE_BIASES.keys() if a != excluded]
+    if not choices:
+        return drafts
+
+    new_type = random.choice(choices)
+    vars = sample_variables(new_type)
+
+    drafts[idx] = ClientDraft(
+        archetype=new_type,
+        variables=vars,
+        resistance=synthesize_resistance(vars),
+        descriptors=derive_descriptors(vars),
+    )
+
+    if logger:
+        logger.log_event(
+            "INTAKE_DIVERSITY_CORRECTION",
+            {
+                "replaced_index": idx,
+                "from": excluded,
+                "to": new_type,
+            },
+        )
+
+    return drafts
 
 # ============================================================
 # Archetype weighting (practice ecology feedback)
@@ -160,33 +214,26 @@ def compute_archetype_weights(
     if logger:
         logger.log_event(
             "INTAKE_WEIGHTS",
-            {
-                "practice_state": practice_state,
-                "weights": normalized,
-            },
+            {"practice_state": practice_state, "weights": normalized},
         )
 
     return normalized
 
 
 # ============================================================
-# Variable sampling
+# Variable synthesis
 # ============================================================
 
 def sample_variables(archetype: str) -> Dict[str, float]:
     spec = ARCHETYPE_BIASES[archetype]
-    vars: Dict[str, float] = {}
+    out: Dict[str, float] = {}
 
     for name, (mean, std) in spec.items():
         bounds = (0, 10) if name in ("acuity", "complexity") else (0, 1)
-        vars[name] = bounded_normal(mean, std, bounds)
+        out[name] = bounded_normal(mean, std, bounds)
 
-    return vars
+    return out
 
-
-# ============================================================
-# Resistance synthesis
-# ============================================================
 
 def synthesize_resistance(vars: Dict[str, float]) -> Dict[str, float]:
     acuity = vars["acuity"] / 10.0
@@ -206,10 +253,6 @@ def synthesize_resistance(vars: Dict[str, float]) -> Dict[str, float]:
     }
 
 
-# ============================================================
-# Descriptor synthesis (player-facing language)
-# ============================================================
-
 def derive_descriptors(vars: Dict[str, float]) -> Dict[str, str]:
     return {
         "fit": (
@@ -226,45 +269,48 @@ def derive_descriptors(vars: Dict[str, float]) -> Dict[str, str]:
 
 
 # ============================================================
-# Diversity enforcement
+# Insight-gated visibility (NEW)
 # ============================================================
 
-def enforce_diversity(
-    drafts: List[ClientDraft],
-    logger: Optional[object] = None,
-) -> List[ClientDraft]:
+def visible_from_draft(
+    draft: ClientDraft,
+    *,
+    insight_level: int,
+    clarity: float,
+) -> Dict[str, object]:
+    """
+    Returns the player-facing intake view.
+    Insight gates *existence*.
+    Clarity gates *precision*.
+    """
+    visible: Dict[str, object] = {
+        "archetype": draft.archetype,
+    }
 
-    archetypes = [d.archetype for d in drafts]
+    if insight_level >= 1:
+        visible["presenting_risk"] = draft.descriptors.get("risk", "Unclear")
 
-    if len(set(archetypes)) == 1:
-        idx = random.randrange(len(drafts))
-        excluded = archetypes[0]
-        choices = [a for a in ARCHETYPE_BIASES if a != excluded]
-        new_type = random.choice(choices)
+    if insight_level >= 2:
+        visible["fit"] = draft.descriptors.get("fit", "Unknown")
 
-        vars = sample_variables(new_type)
-        drafts[idx] = ClientDraft(
-            archetype=new_type,
-            variables=vars,
-            resistance=synthesize_resistance(vars),
-            descriptors=derive_descriptors(vars),
+    if insight_level >= 3:
+        visible["acuity_estimate"] = round(
+            draft.variables["acuity"] * clarity, 1
         )
 
-        if logger:
-            logger.log_event(
-                "INTAKE_DIVERSITY_CORRECTION",
-                {
-                    "replaced_index": idx,
-                    "from": excluded,
-                    "to": new_type,
-                },
-            )
+    if insight_level >= 4:
+        visible["complexity_estimate"] = round(
+            draft.variables["complexity"] * clarity, 1
+        )
 
-    return drafts
+    if insight_level >= 5:
+        visible["resistance_profile"] = draft.resistance
+
+    return visible
 
 
 # ============================================================
-# Draft → Lead transformation (NEW CORE LOGIC)
+# Draft → Lead transformation (augmented, not broken)
 # ============================================================
 
 def draft_to_lead(
@@ -278,12 +324,14 @@ def draft_to_lead(
 
     profile = therapist.profile
 
+    # --- clarity (unchanged logic)
     clarity = 0.35
     clarity += profile.assessment * 0.08
     clarity += profile.admin * 0.03
     clarity -= practice_state.get("burnout", 0) * 0.005
     clarity = clamp(clarity, 0.1, 1.0)
 
+    # --- urgency (unchanged logic)
     urgency = 0.4
     urgency += draft.variables["volatility"] * 0.3
     urgency += max(0.0, 4.5 - practice_state.get("rating", 4.5)) * 0.15
@@ -292,14 +340,24 @@ def draft_to_lead(
     expires = int(3 + profile.admin * 0.5 - urgency * 2)
     expires = max(1, expires)
 
+    insight_level = profile.max_client_insight()
+
+    visible = visible_from_draft(
+        draft=draft,
+        insight_level=insight_level,
+        clarity=clarity,
+    )
+
     return IntakeLead(
         id=lead_id,
         created_week=current_week,
         age=0,
         draft=draft,
+        insight_level=insight_level,
         clarity=clarity,
         urgency=urgency,
         expires_in=expires,
+        visible=visible,
     )
 
 
@@ -339,6 +397,7 @@ def generate_intake_leads(
                 },
             )
 
+    # diversity safeguard preserved
     drafts = enforce_diversity(drafts, logger)
 
     leads = [

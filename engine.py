@@ -1,6 +1,7 @@
 import random
 from enum import Enum
 from collections import deque
+from typing import List
 
 from models import TherapistState, Client, FIT_MAP
 from therapist import Therapist, Posture
@@ -9,6 +10,9 @@ from logger import SimLogger
 from intake_engine import generate_intake_leads, IntakeLead
 from insights import InsightEngine
 from delivery import DeliveryPolicy
+from clinical_resolver import ClinicalResolver
+
+
 
 
 # ============================================================
@@ -24,7 +28,8 @@ STALL_PROBABILITY = 0.35
 
 PLATEAU_THRESHOLD = 5
 BASE_DROPOUT = 0.05
-BURNOUT_RELIEF_ON_DROPOUT = 3.0
+BURNOUT_RELIEF_ON_DROPOPOUT = 3.0  # (kept name consistent w your original intent)
+BURNOUT_RELIEF_ON_DROPOUT = 3.0    # (actual variable used below)
 
 BASE_INTAKE = 3
 DROPOUT_INTAKE_PENALTY = 1.5
@@ -36,6 +41,30 @@ PLATEAU_NO_SHOW_MULT = 0.08
 BURNOUT_NO_SHOW_MULT = 0.005
 NO_SHOW_BURNOUT = 2.0
 NO_SHOW_CASH_LOSS = SESSION_PAY
+
+INTERVENTION_SATISFACTION = {
+    "crisis": {
+        "contain": +0.15,
+        "stabilize": +0.10,
+        "push": -0.20,
+    },
+    "relational": {
+        "stabilize": +0.10,
+        "contain": +0.05,
+        "push": -0.05,
+    },
+    "boutique": {
+        "push": +0.10,
+        "stabilize": +0.05,
+        "contain": -0.05,
+    },
+    "generalist": {
+        "stabilize": +0.05,
+        "contain": +0.05,
+        "push": -0.05,
+    },
+}
+
 
 
 # ============================================================
@@ -57,6 +86,8 @@ def plateau_dropout_risk(plateau: int) -> float:
     return min(0.85, BASE_DROPOUT * (plateau ** 1.6))
 
 
+
+
 # ============================================================
 # Simulation Engine
 # ============================================================
@@ -76,6 +107,15 @@ class SimulationEngine:
         self.recent_dropouts = deque(maxlen=4)
         self.insight_engine = InsightEngine()
         self.delivery_policy = DeliveryPolicy()
+        self.resolver = ClinicalResolver(
+        base_burnout_per_session=BASE_BURNOUT_PER_SESSION,
+        base_acuity_improvement=BASE_ACUITY_IMPROVEMENT,
+        stall_probability=STALL_PROBABILITY,
+        base_no_show_prob=BASE_NO_SHOW_PROB,
+        plateau_no_show_mult=PLATEAU_NO_SHOW_MULT,
+        burnout_no_show_mult=BURNOUT_NO_SHOW_MULT,
+)
+
         self.reset()
 
     # --------------------------------------------------------
@@ -96,6 +136,39 @@ class SimulationEngine:
         self.phase = Phase.SESSIONS
 
         self.therapist = Therapist(posture=Posture.CONTAINMENT)
+
+        # Trainings live on profile (UI toggles these)
+        self.therapist.profile.trainings = [
+            {
+                "id": "assessment",
+                "name": "Assessment Fundamentals",
+                "desc": "Reveals deeper client signal during intake.",
+                "req": lambda p: p.assessment >= 2,
+                "active": False,
+            },
+            {
+                "id": "trauma",
+                "name": "Trauma-Informed Practice",
+                "desc": "Improves outcomes for complex clients.",
+                "req": lambda p: p.depth >= 3,
+                "active": False,
+            },
+            {
+                "id": "systems",
+                "name": "Systems & Case Management",
+                "desc": "Improves retention and stability.",
+                "req": lambda p: p.admin >= 4,
+                "active": False,
+            },
+            {
+                "id": "sustainability",
+                "name": "Self-Regulation & Sustainability",
+                "desc": "Reduces burnout accumulation.",
+                "req": lambda p: p.capacity >= 3,
+                "active": False,
+            },
+        ]
+
         self.state = TherapistState()
 
         self.clients = [Client(self.therapist) for _ in range(4)]
@@ -135,24 +208,95 @@ class SimulationEngine:
         return []
 
     # --------------------------------------------------------
-    # SESSION
+    # SESSION (resolver-driven)
     # --------------------------------------------------------
+    def resolve_satisfaction(
+        self,
+        therapist,
+        client,
+        stance: str,
+        intervention: str | None,
+        fit: float,
+        fit_conf: float,
+        stall: bool,
+    ):
+
+        delta = 0.0
+
+        # -----------------------
+        # Stance FEELS
+        # -----------------------
+        if stance == "Protect":
+            delta += random.uniform(0.02, 0.06)
+        elif stance == "Push":
+            delta += random.uniform(-0.05, 0.03)
+
+        if therapist.posture == Posture.CONTAINMENT:
+            delta += 0.01
+        # -----------------------
+        # Intervention EXPECTATION
+        # -----------------------
+        if intervention:
+            pref = INTERVENTION_SATISFACTION.get(client.category, {})
+            delta += pref.get(intervention, 0.0)
+
+        # -----------------------
+        # Stall penalty (felt)
+        # -----------------------
+        if stall and stance != "Protect":
+            delta -= 0.05
+
+        # -----------------------
+        # Fit confidence noise
+        # -----------------------
+        noise = random.uniform(-0.1, 0.1) * (1.0 - fit_conf)
+        delta += noise
+
+        return max(-0.25, min(0.25, delta))
+
+    
 
     def _resolve_session(self, client: Client):
+        profile = self.therapist.profile
         acuity_before = client.acuity
 
-        # -------------------------------
-        # NO SHOW
-        # -------------------------------
-        no_show_prob = (
-            BASE_NO_SHOW_PROB
-            + client.plateau * PLATEAU_NO_SHOW_MULT
-            + self.state.burnout * BURNOUT_NO_SHOW_MULT
-        )
-        no_show_prob = min(0.85, no_show_prob)
+        # Stance is set by UI (right-click), stored on client
+        stance = getattr(client, "stance", "Neutral")
 
-        if random.random() < no_show_prob:
-            client.plateau += 1
+        # Resolver decides: no-show vs session, plus fit + stall dynamics
+        outcome = self.resolver.resolve_session(
+            therapist=self.therapist,
+            client=client,
+            burnout=self.state.burnout,
+            stance=stance,
+        )
+        
+        s_delta = self.resolve_satisfaction(
+            therapist=self.therapist,
+            client=client,
+            stance=client.stance,
+            intervention=None,  # or last intervention if you track it
+            fit=outcome.fit,
+            fit_conf=outcome.fit_confidence,
+            stall=outcome.stall,
+        )
+
+
+        client.satisfaction = max(
+            0.0,
+            min(1.0, client.satisfaction + s_delta)
+        )
+
+        if client.satisfaction > 0.85:
+            s_delta *= 0.6
+
+
+        
+        # -------------------------------
+        # NO SHOW (keep your existing burn/cash policy)
+        # -------------------------------
+        if outcome.no_show:
+            client.plateau = max(0, client.plateau + outcome.plateau_delta)
             client.sessions += 1
 
             self.state.add_burnout(
@@ -170,58 +314,30 @@ class SimulationEngine:
                     "plateau": client.plateau,
                     "burnout_after": round(self.state.burnout, 2),
                     "cash_lost": SESSION_PAY,
+
+                    # extra telemetry so you can SEE what's happening
+                    "no_show_prob": round(outcome.no_show_prob, 3),
+                    "fit": round(outcome.fit, 3),
+                    "fit_conf": round(outcome.fit_confidence, 3),
+                    "stance": stance,
                 },
             )
+
+            # Practice-based learning: managing engagement leak
+            profile.gain_stat_xp("assessment", 0.10)
+            profile.gain_stat_xp("admin", 0.08)
             return
 
         # -------------------------------
-        # NORMAL SESSION
+        # NORMAL SESSION (resolver outputs)
         # -------------------------------
-        fit = client.fit
-        complexity = client.complexity
-        burnout = self.state.burnout
-
-        stall_chance = (
-            STALL_PROBABILITY
-            + complexity * 0.05
-            + burnout * 0.01
-            - fit * 0.4
-        )
-        stall = random.random() < min(0.9, stall_chance)
-
-        if stall:
-            acuity_delta = random.uniform(-0.05, 0.1)
-            plateau_delta = 1
-            burnout_delta = BASE_BURNOUT_PER_SESSION + 0.5
-        else:
-            acuity_delta = BASE_ACUITY_IMPROVEMENT * fit
-            plateau_delta = -1
-            burnout_delta = BASE_BURNOUT_PER_SESSION
-
-        raw_delta = round(acuity_delta, 2)
-
-        ratio = random.uniform(0.6, 0.7)
-        ratio -= min(0.15, client.plateau * 0.03)
-        ratio = max(0.45, ratio)
-
-        if raw_delta > 0:
-            applied_delta = raw_delta * ratio
-        else:
-            applied_delta = raw_delta * max(0.85, ratio)
-
-        # 🔑 PROFILE MODULATION
-        applied_delta *= self.therapist.profile.depth_multiplier()
-        applied_delta *= self.therapist.profile.variance_multiplier()
-
-        applied_delta = round(applied_delta, 2)
-
-        client.acuity = max(0.0, client.acuity - applied_delta)
-        client.plateau = max(0, client.plateau + plateau_delta)
+        client.acuity = max(0.0, client.acuity - outcome.applied_delta)
+        client.plateau = max(0, client.plateau + outcome.plateau_delta)
         client.sessions += 1
 
-        self.state.add_burnout(burnout_delta, self.therapist)
+        # burnout + cash apply here
+        self.state.add_burnout(outcome.burnout_delta, self.therapist)
         self.state.earn_cash(SESSION_PAY)
-
 
         self.logger.log_event(
             "SESSION",
@@ -231,28 +347,77 @@ class SimulationEngine:
                 "category": client.category,
                 "acuity_before": round(acuity_before, 2),
                 "acuity_after": round(client.acuity, 2),
-                "raw_delta": round(raw_delta, 3),
-                "applied_delta": round(applied_delta, 3),
-                "effectiveness_ratio": round(ratio, 2),
+
+                # resolver-driven values
+                "raw_delta": round(outcome.raw_delta, 3),
+                "applied_delta": round(outcome.applied_delta, 3),
+                "effectiveness_ratio": round(outcome.effectiveness_ratio, 2),
                 "plateau": client.plateau,
                 "burnout": round(self.state.burnout, 2),
+                "satisfaction": round(client.satisfaction, 3),
+                "satisfaction_delta": round(s_delta, 3),
+
+                # extra telemetry (debuggable)
+                "stall": outcome.stall,
+                "stall_chance": round(outcome.stall_chance, 3),
+                "no_show_prob": round(outcome.no_show_prob, 3),
+                "fit": round(outcome.fit, 3),
+                "fit_conf": round(outcome.fit_confidence, 3),
+                "stance": stance,
+                
             },
         )
+
+        # Keep your existing XP drip (or expand later)
+        profile.gain_stat_xp("capacity", 0.06)
+
+        # Optional: preserve your old “stall vs movement” XP flavor
+        if outcome.stall:
+            profile.gain_stat_xp("adaptability", 0.15)
+            profile.gain_stat_xp("assessment", 0.10)
+        else:
+            profile.gain_stat_xp("depth", 0.18)
+
+
 
     # --------------------------------------------------------
     # DROPOUTS
     # --------------------------------------------------------
 
     def _resolve_dropouts(self):
+        profile = self.therapist.profile
         dropped = []
 
         for client in list(self.clients):
+            # -----------------------
+            # Baseline structural risk
+            # -----------------------
             risk = plateau_dropout_risk(client.plateau)
-            risk += self.therapist.profile.dropout_bias()
+            risk += profile.dropout_bias()
+
+            # -----------------------
+            # 🔑 Satisfaction modifier (this is the line you asked about)
+            # -----------------------
+            # Below ~0.5 feels bad → dropout accelerates
+            # Above ~0.5 is protective
+            risk += max(0.0, (0.5 - client.satisfaction)) * 0.4
+            # -----------------------
+            # Training effect: systems stabilize retention
+            # -----------------------
+            if profile.has_training("systems"):
+                risk *= 0.88
+
+            if client.satisfaction > 0.75:
+                risk *= 0.95     
+
+            # -----------------------
+            # Clamp + roll
+            # -----------------------
             risk = max(0.0, min(0.85, risk))
 
             if random.random() < risk:
                 dropped.append(client)
+
 
         for client in dropped:
             self.clients.remove(client)
@@ -274,6 +439,10 @@ class SimulationEngine:
                     "clients_after": len(self.clients),
                 },
             )
+
+            # Practice-based learning: stabilizing systems + containment after loss
+            profile.gain_stat_xp("admin", 0.35)
+            profile.gain_stat_xp("stability", 0.25)
 
         if dropped:
             self.recent_dropouts.append(len(dropped))
@@ -299,15 +468,10 @@ class SimulationEngine:
         return max(MIN_INTAKE, BASE_INTAKE - penalty)
 
     def resolve_intake_and_advance(self):
-        self.logger.log("WEEK", f"Week {self.week} intake begins.")
-
-        drafts = generate_intake_pool(
-            self.practice_state(),
-            n_candidates=3,
-            logger=self.logger,
-        )
-
-    def resolve_intake_and_advance(self):
+        """
+        Generates intake leads for the current week.
+        No auto-accept. UI decides.
+        """
         if self.phase != Phase.INTAKE:
             return []
 
@@ -315,7 +479,9 @@ class SimulationEngine:
 
         self.logger.log("WEEK", f"Week {self.week} intake begins.")
 
-        # 🔑 NEW: generate leads, not clients
+        # Optional: Assessment training increases "signal read"
+        # We pass therapist as you already do; you can later read therapist.profile.has_training("assessment")
+        # inside intake_engine to bump lead.clarity or reduce vagueness.
         self.intake_leads = generate_intake_leads(
             practice_state=self.practice_state(),
             therapist=self.therapist,
@@ -328,10 +494,11 @@ class SimulationEngine:
             {
                 "week": self.week,
                 "count": len(self.intake_leads),
+                "assessment_training": self.therapist.profile.has_training("assessment"),
             },
         )
 
-        # ⚠️ NO auto-accept
+        # Return to sessions phase (leads persist until UI clears them or they expire)
         self.phase = Phase.SESSIONS
         self.schedule = list(self.clients)
 
@@ -341,7 +508,6 @@ class SimulationEngine:
         )
 
         return self.logger.events[start:]
-
 
     def accept_intake(self, lead: IntakeLead):
         """
@@ -360,18 +526,34 @@ class SimulationEngine:
             return False
 
         d = lead.draft
-        fit = FIT_MAP[d.descriptors["fit"].lower()]
+# descriptor fit = expectation, not truth
+        expected_fit = FIT_MAP[d.descriptors["fit"].lower()]
 
         client = Client.from_intake(
             therapist=self.therapist,
             archetype=d.archetype,
             acuity=d.variables["acuity"],
             complexity=d.variables["complexity"],
-            fit=fit,
+            fit=expected_fit,   # seed only
             resistance=d.resistance,
         )
 
+        # derive actual fit from therapist + client ecology
+        stance = getattr(client, "stance", "Neutral")
+        true_fit, fit_conf = self.resolver.compute_fit(
+            self.therapist,
+            client,
+            stance=stance,
+        )
+        client.satisfaction = 0.6 + expected_fit * 0.3 + random.uniform(-0.05, 0.05)
+        client.satisfaction = max(0.4, min(0.95, client.satisfaction))
+
+
+        client.fit = true_fit
+        client.fit_confidence = fit_conf  # optional but VERY useful
+
         self.clients.append(client)
+
         lead.decision = "accepted"
 
         self.logger.log_event(
@@ -383,6 +565,11 @@ class SimulationEngine:
                 "clients_after": len(self.clients),
             },
         )
+
+        # Practice-based learning: intake judgment trains admin + assessment
+        p = self.therapist.profile
+        p.gain_stat_xp("admin", 0.60)
+        p.gain_stat_xp("assessment", 0.35)
 
         return True
 
@@ -409,6 +596,9 @@ class SimulationEngine:
 
         self.intake_leads = remaining
 
+    # --------------------------------------------------------
+    # PRACTICE RATING
+    # --------------------------------------------------------
 
     def _update_practice_rating(self):
         """
@@ -453,46 +643,51 @@ class SimulationEngine:
             }
         )
 
-
-
     # --------------------------------------------------------
     # WEEK END
     # --------------------------------------------------------
 
     def _end_week(self):
+        profile = self.therapist.profile
+
+        # Base recovery
         self.state.recover()
+
+        # 🔑 Training effect: Sustainability adds extra weekly recovery
+        if profile.has_training("sustainability"):
+            self.state.burnout = max(0.0, self.state.burnout - 2.0)
+            profile.gain_stat_xp("stability", 0.20)
+
         self._update_practice_rating()
 
-
-        leveled = self.therapist.profile.check_level_up()
+        leveled = profile.check_level_up()
 
         if leveled:
             self.logger.log_event(
                 "LEVEL_UP",
                 {
                     "week": self.week,
-                    "level": self.therapist.profile.level,
-                    "stat_points": self.therapist.profile.stat_points,
+                    "level": profile.level,
+                    "stat_points": profile.stat_points,
                     "reason": "Patterns consolidated",
                 }
             )
-
-
 
         # --------------------------------------------------
         # Resolution XP (the grind)
         # --------------------------------------------------
         stable_clients = sum(1 for c in self.clients if c.plateau < 2)
 
-        # Tiny, flat progress for staying afloat
-        self.therapist.profile.award_xp(
-            "capacity",
-            stable_clients * 0.05
-        )
+        # Global XP (kept)
+        profile.award_xp("capacity", stable_clients * 0.05)
 
-# --------------------------------------------------
-# WEEK SNAPSHOT (INTERNAL vs LOGGING)
-# --------------------------------------------------
+        # Practice-based XP (new): staying afloat trains capacity/admin a bit
+        profile.gain_stat_xp("capacity", stable_clients * 0.06)
+        profile.gain_stat_xp("admin", 0.10)
+
+        # --------------------------------------------------
+        # WEEK SNAPSHOT (INTERNAL vs LOGGING)
+        # --------------------------------------------------
 
         base_snapshot = {
             "week": self.week,
@@ -513,9 +708,8 @@ class SimulationEngine:
 
         # 🧾 LOG snapshot (JSON-safe)
         log_snapshot = dict(base_snapshot)
-        log_snapshot["xp"] = round(self.therapist.profile.xp, 2)
-        log_snapshot["level"] = self.therapist.profile.level
-
+        log_snapshot["xp"] = round(profile.xp, 2)
+        log_snapshot["level"] = profile.level
 
         self.history.append(log_snapshot)
         self.logger.log_event("WEEK_END", log_snapshot)
@@ -526,7 +720,6 @@ class SimulationEngine:
             policy=self.delivery_policy,
             phase="WEEK_END",
         )
-
 
         self.weekly_no_shows = 0
         self.weekly_dropouts = 0
@@ -543,7 +736,7 @@ class SimulationEngine:
         )
 
         return {
-            "week": self.week, 
+            "week": self.week,
             "avg_complexity": round(avg_complexity, 2),
             "burnout": round(self.state.burnout, 2),
             "churn_rate": 0.0,

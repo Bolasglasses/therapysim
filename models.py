@@ -1,5 +1,6 @@
 from dataclasses import dataclass, field
 import random
+from client_insight import ClientInsight
 
 # ============================================================
 # Therapist State (mezzo layer)
@@ -45,6 +46,10 @@ class Client:
 
     def __init__(self, therapist):
         self.id = Client.id_counter
+        self.insight = ClientInsight()
+        self.stance = "Neutral"
+        self.satisfaction = random.uniform(0.55, 0.65)
+
         Client.id_counter += 1
 
         # Identity
@@ -55,7 +60,7 @@ class Client:
         # Core state
         self.acuity = random.uniform(3.0, 8.0)
         self.complexity = random.uniform(3.0, 8.0)
-        self.fit = random.uniform(0.3, 0.8)
+        self.fit = 0.55
 
         # Longitudinal tracking
         self.sessions = 0
